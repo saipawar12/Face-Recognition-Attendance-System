@@ -1,0 +1,177 @@
+{% extends "attendance/base.html" %}
+{% block title %}Train Model{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Train Model</h1>
+    <p class="page-subtitle">Build the face recognition model from captured images</p>
+  </div>
+</div>
+
+<div class="two-col-layout">
+
+  <!-- ── Train Card ─────────────────────────────────────────────────── -->
+  <div class="card animate-in" style="--delay:0.05s">
+    <div class="card-header">
+      <h2>Recognition Model</h2>
+      <span class="status-dot {% if model_trained %}dot-green{% else %}dot-orange{% endif %}">
+        {% if model_trained %}Trained{% else %}Not Trained{% endif %}
+      </span>
+    </div>
+    <div class="card-body">
+
+      <div class="info-box">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="10" cy="10" r="8"/>
+          <line x1="10" y1="7" x2="10" y2="7"/><line x1="10" y1="10" x2="10" y2="14"/>
+        </svg>
+        <p>The model learns each student's face from the captured images. Re-train whenever you register new students.</p>
+      </div>
+
+      <div class="train-stats">
+        <div class="train-stat">
+          <span class="ts-val">{{ students|length }}</span>
+          <span class="ts-label">Students Ready</span>
+        </div>
+        <div class="train-stat">
+          <span class="ts-val">{% for s in students %}{{ s.image_count }}{% if not forloop.last %}+{% endif %}{% empty %}0{% endfor %}</span>
+          <span class="ts-label">Total Images</span>
+        </div>
+      </div>
+
+      <!-- Spinner + Log -->
+      <div id="train-spinner" class="train-spinner hidden">
+        <div class="spinner-ring"></div>
+        <span>Training in progress…</span>
+      </div>
+      <div id="train-log" class="train-log hidden"></div>
+
+      <button class="btn btn-primary btn-wide" id="btn-train"
+              onclick="startTraining()"
+              {% if not students %}disabled{% endif %}>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="5 3 19 10 5 17 5 3"/>
+        </svg>
+        {% if model_trained %}Re-Train Model{% else %}Train Model{% endif %}
+      </button>
+
+      {% if not students %}
+      <p class="hint-text">Register at least one student before training.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- ── Student Summary ────────────────────────────────────────────── -->
+  <div class="card animate-in" style="--delay:0.1s">
+    <div class="card-header">
+      <h2>Training Data Summary</h2>
+    </div>
+    <div class="card-body p-0">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Student ID</th><th>Name</th><th>Images</th><th>Ready?</th></tr>
+          </thead>
+          <tbody>
+            {% for student in students %}
+            <tr>
+              <td><span class="badge-id">{{ student.student_id }}</span></td>
+              <td>{{ student.name }}</td>
+              <td>
+                <div class="mini-progress">
+                  <div class="mini-bar" style="width:{% widthratio student.image_count 30 100 %}%"></div>
+                </div>
+                {{ student.image_count }}/30
+              </td>
+              <td>
+                {% if student.image_count >= 10 %}
+                  <span class="badge badge-green">✓ Ready</span>
+                {% else %}
+                  <span class="badge badge-orange">Need more images</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="4" class="empty-row">No students registered yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- How training works explainer -->
+<div class="card animate-in" style="--delay:0.15s; margin-top:2rem">
+  <div class="card-header"><h2>Training Pipeline</h2></div>
+  <div class="card-body">
+    <div class="pipeline">
+      <div class="pipe-step">
+        <div class="pipe-icon">📁</div>
+        <p>Load face images from disk</p>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-step">
+        <div class="pipe-icon">🔬</div>
+        <p>Extract pixel features (100×100)</p>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-step">
+        <div class="pipe-icon">🧠</div>
+        <p>Train KNN classifier</p>
+      </div>
+      <div class="pipe-arrow">→</div>
+      <div class="pipe-step">
+        <div class="pipe-icon">💾</div>
+        <p>Save model to disk</p>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+async function startTraining() {
+  const btn = document.getElementById('btn-train');
+  const spinner = document.getElementById('train-spinner');
+  const log = document.getElementById('train-log');
+
+  btn.disabled = true;
+  spinner.classList.remove('hidden');
+  log.classList.add('hidden');
+
+  try {
+    const res  = await fetch('/api/train-model/', {
+      method: 'POST',
+      headers: { 'X-CSRFToken': getCookie('csrftoken') },
+    });
+    const data = await res.json();
+
+    spinner.classList.add('hidden');
+    log.classList.remove('hidden');
+
+    if (data.success) {
+      log.className = 'train-log log-success';
+      log.innerHTML = `
+        <strong>✓ Training Complete</strong><br>
+        ${data.message}<br>
+        <small>${data.trained_count} student(s) · ${data.image_count} images</small>
+      `;
+      btn.textContent = 'Re-Train Model';
+    } else {
+      log.className = 'train-log log-error';
+      log.innerHTML = `<strong>✗ Training Failed</strong><br>${data.message}`;
+    }
+  } catch(e) {
+    spinner.classList.add('hidden');
+    log.classList.remove('hidden');
+    log.className = 'train-log log-error';
+    log.innerHTML = 'Network error: ' + e.message;
+  }
+
+  btn.disabled = false;
+}
+</script>
+{% endblock %}

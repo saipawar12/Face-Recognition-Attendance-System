@@ -1,0 +1,258 @@
+{% extends "attendance/base.html" %}
+{% block title %}Take Attendance{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Take Attendance</h1>
+    <p class="page-subtitle">Real-time face recognition — look at the camera</p>
+  </div>
+  <div class="header-badge {% if model_trained %}badge-green{% else %}badge-red{% endif %}">
+    {% if model_trained %}Model Ready{% else %}Model Not Trained{% endif %}
+  </div>
+</div>
+
+{% if not model_trained %}
+<div class="alert alert-warning animate-in">
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+    <path d="M10 2L1 18h18L10 2z"/>
+    <line x1="10" y1="9" x2="10" y2="13"/><circle cx="10" cy="16" r="0.5" fill="currentColor"/>
+  </svg>
+  Face recognition model is not trained yet.
+  <a href="{% url 'attendance:train' %}">Go to Train Model →</a>
+</div>
+{% endif %}
+
+<div class="attendance-layout">
+
+  <!-- ── Webcam feed ─────────────────────────────────────────────────── -->
+  <div class="card animate-in" style="--delay:0.05s">
+    <div class="card-header">
+      <h2>Live Feed</h2>
+      <div class="live-indicator" id="live-indicator">
+        <span class="live-dot"></span> LIVE
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="webcam-container large" id="webcam-container">
+        <div class="webcam-placeholder" id="webcam-placeholder">
+          <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="4" y="16" width="56" height="40" rx="4"/>
+            <circle cx="32" cy="36" r="10"/>
+            <circle cx="32" cy="36" r="4" fill="currentColor" stroke="none"/>
+            <rect x="22" y="8" width="20" height="8" rx="2"/>
+          </svg>
+          <p>Click "Start Recognition" to begin</p>
+        </div>
+        <video id="webcam-video" autoplay playsinline class="hidden"></video>
+        <!-- Overlaid canvas for drawing bounding boxes -->
+        <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
+      </div>
+
+      <div class="cam-controls">
+        <button class="btn btn-primary" id="btn-start" onclick="startRecognition()"
+                {% if not model_trained %}disabled{% endif %}>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="5 3 19 10 5 17 5 3"/>
+          </svg>
+          Start Recognition
+        </button>
+        <button class="btn btn-secondary" id="btn-stop" onclick="stopRecognition()" disabled>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="4" y="4" width="12" height="12" rx="1"/>
+          </svg>
+          Stop
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Live results panel ─────────────────────────────────────────── -->
+  <div class="side-panel">
+    <!-- Session stats -->
+    <div class="card animate-in" style="--delay:0.1s">
+      <div class="card-header"><h2>Session Stats</h2></div>
+      <div class="card-body">
+        <div class="session-stats">
+          <div class="ss-item">
+            <span class="ss-val" id="stat-detected">0</span>
+            <span class="ss-label">Faces Detected</span>
+          </div>
+          <div class="ss-item">
+            <span class="ss-val" id="stat-marked">0</span>
+            <span class="ss-label">Marked Today</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Newly marked feed -->
+    <div class="card animate-in" style="--delay:0.15s; flex:1">
+      <div class="card-header">
+        <h2>Attendance Feed</h2>
+        <button class="btn btn-ghost btn-sm" onclick="clearFeed()">Clear</button>
+      </div>
+      <div class="card-body p-0">
+        <div class="attendance-feed" id="attendance-feed">
+          <div class="feed-empty">No attendance marked yet.<br>Start the camera to begin.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// ── State ─────────────────────────────────────────────────────────────────
+let videoStream      = null;
+let recognitionTimer = null;
+let totalDetected    = 0;
+let totalMarked      = 0;
+const INTERVAL_MS    = 1500;   // send a frame every 1.5 s
+
+// ── Start / Stop ───────────────────────────────────────────────────────────
+async function startRecognition() {
+  try {
+    videoStream = await navigator.mediaDevices.getUserMedia({ video: { width:640, height:480 } });
+    const video = document.getElementById('webcam-video');
+    video.srcObject = videoStream;
+    document.getElementById('webcam-placeholder').classList.add('hidden');
+    video.classList.remove('hidden');
+
+    document.getElementById('btn-start').disabled = true;
+    document.getElementById('btn-stop').disabled  = false;
+    document.getElementById('live-indicator').style.opacity = '1';
+
+    recognitionTimer = setInterval(sendFrame, INTERVAL_MS);
+  } catch(e) {
+    alert('Camera error: ' + e.message);
+  }
+}
+
+function stopRecognition() {
+  clearInterval(recognitionTimer);
+  if (videoStream) { videoStream.getTracks().forEach(t => t.stop()); videoStream = null; }
+  document.getElementById('webcam-video').classList.add('hidden');
+  document.getElementById('webcam-placeholder').classList.remove('hidden');
+  document.getElementById('btn-start').disabled = false;
+  document.getElementById('btn-stop').disabled  = true;
+  document.getElementById('live-indicator').style.opacity = '0.3';
+  clearOverlay();
+}
+
+// ── Send frame to Django ────────────────────────────────────────────────────
+async function sendFrame() {
+  const video = document.getElementById('webcam-video');
+  if (!video || video.readyState < 2) return;
+
+  const canvas = document.createElement('canvas');
+  canvas.width  = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  const imageData = canvas.toDataURL('image/jpeg', 0.75);
+
+  try {
+    const res  = await fetch('/api/recognize-frame/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+      body: JSON.stringify({ image: imageData }),
+    });
+    const data = await res.json();
+
+    if (data.success) {
+      drawBoxes(data.faces, video.videoWidth, video.videoHeight);
+      updateStats(data.faces.length, data.newly_marked);
+      if (data.newly_marked && data.newly_marked.length > 0) {
+        data.newly_marked.forEach(name => addFeedEntry(name));
+      }
+    }
+  } catch(e) { /* network error – skip frame */ }
+}
+
+// ── Canvas overlay (bounding boxes) ───────────────────────────────────────
+function drawBoxes(faces, vw, vh) {
+  const video  = document.getElementById('webcam-video');
+  const canvas = document.getElementById('overlay-canvas');
+  const rect   = video.getBoundingClientRect();
+  const scaleX = rect.width  / vw;
+  const scaleY = rect.height / vh;
+  canvas.width  = rect.width;
+  canvas.height = rect.height;
+  canvas.style.width  = rect.width  + 'px';
+  canvas.style.height = rect.height + 'px';
+
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  faces.forEach(f => {
+    const x = f.x * scaleX, y = f.y * scaleY;
+    const w = f.w * scaleX, h = f.h * scaleY;
+    const color = f.confident ? '#00E5BE' : '#FF5F57';
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth   = 2.5;
+    ctx.strokeRect(x, y, w, h);
+
+    // Corner accents
+    const cs = 14;
+    ctx.lineWidth = 3.5;
+    [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([cx,cy], i) => {
+      ctx.beginPath();
+      ctx.moveTo(cx + (i%2===0?0:cs*-1), cy);
+      ctx.lineTo(cx + (i%2===0?cs:0), cy);
+      ctx.moveTo(cx, cy + (i<2?0:cs*-1));
+      ctx.lineTo(cx, cy + (i<2?cs:0));
+      ctx.stroke();
+    });
+
+    // Label
+    const label = f.confident ? `${f.name} ${f.confidence_pct}%` : 'Unknown';
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y - 22, ctx.measureText(label).width + 12, 22);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 12px "DM Sans", sans-serif';
+    ctx.fillText(label, x + 6, y - 7);
+  });
+}
+
+function clearOverlay() {
+  const canvas = document.getElementById('overlay-canvas');
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+// ── Stats & Feed ────────────────────────────────────────────────────────────
+function updateStats(faceCount, newlyMarked) {
+  if (faceCount > 0) totalDetected++;
+  totalMarked += (newlyMarked ? newlyMarked.length : 0);
+  document.getElementById('stat-detected').textContent = totalDetected;
+  document.getElementById('stat-marked').textContent   = totalMarked;
+}
+
+function addFeedEntry(name) {
+  const feed = document.getElementById('attendance-feed');
+  const empty = feed.querySelector('.feed-empty');
+  if (empty) empty.remove();
+
+  const now   = new Date();
+  const time  = now.toLocaleTimeString('en-GB');
+  const entry = document.createElement('div');
+  entry.className = 'feed-entry feed-entry-new';
+  entry.innerHTML = `
+    <div class="feed-avatar">${name.charAt(0).toUpperCase()}</div>
+    <div class="feed-info">
+      <strong>${name}</strong>
+      <span class="feed-time">✓ Marked at ${time}</span>
+    </div>
+  `;
+  feed.prepend(entry);
+  setTimeout(() => entry.classList.remove('feed-entry-new'), 600);
+}
+
+function clearFeed() {
+  const feed = document.getElementById('attendance-feed');
+  feed.innerHTML = '<div class="feed-empty">Feed cleared.</div>';
+}
+</script>
+{% endblock %}

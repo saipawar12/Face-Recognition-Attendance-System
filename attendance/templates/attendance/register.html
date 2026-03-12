@@ -1,0 +1,277 @@
+{% extends "attendance/base.html" %}
+{% block title %}Register Student{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Register Student</h1>
+    <p class="page-subtitle">Add a new student and capture their face images</p>
+  </div>
+</div>
+
+<div class="two-col-layout">
+
+  <!-- ── Left: Form ──────────────────────────────────────────────────── -->
+  <div class="card animate-in" style="--delay:0.05s">
+    <div class="card-header">
+      <h2>Student Details</h2>
+    </div>
+    <div class="card-body">
+      <div class="form-group">
+        <label class="form-label" for="student-id">Student ID</label>
+        <input class="form-input" type="text" id="student-id"
+               placeholder="e.g. STU001" autocomplete="off"/>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="student-name">Full Name</label>
+        <input class="form-input" type="text" id="student-name"
+               placeholder="e.g. Alice Johnson" autocomplete="off"/>
+      </div>
+      <button class="btn btn-primary" id="btn-register" onclick="registerStudent()">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="10" cy="7" r="3"/><path d="M3 18c0-3.3 3.1-6 7-6s7 2.7 7 6"/>
+          <line x1="16" y1="3" x2="16" y2="9"/><line x1="13" y1="6" x2="19" y2="6"/>
+        </svg>
+        Register Student
+      </button>
+
+      <div id="reg-status" class="status-box hidden"></div>
+    </div>
+  </div>
+
+  <!-- ── Right: Webcam capture ──────────────────────────────────────── -->
+  <div class="card animate-in" style="--delay:0.1s">
+    <div class="card-header">
+      <h2>Capture Face Images</h2>
+      <div class="progress-pill" id="progress-pill">0 / 30</div>
+    </div>
+    <div class="card-body">
+      <div class="webcam-container" id="webcam-container">
+        <div class="webcam-placeholder" id="webcam-placeholder">
+          <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="4" y="16" width="56" height="40" rx="4"/>
+            <circle cx="32" cy="36" r="10"/>
+            <circle cx="32" cy="36" r="4" fill="currentColor" stroke="none"/>
+            <rect x="22" y="8" width="20" height="8" rx="2"/>
+          </svg>
+          <p>Camera will start after registration</p>
+        </div>
+        <video id="webcam-video" autoplay playsinline class="hidden"></video>
+        <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
+      </div>
+
+      <!-- Progress bar -->
+      <div class="capture-progress">
+        <div class="progress-bar">
+          <div class="progress-fill" id="progress-fill" style="width:0%"></div>
+        </div>
+        <p class="progress-text" id="progress-text">Register a student above to start capturing</p>
+      </div>
+
+      <div class="capture-controls">
+        <button class="btn btn-secondary" id="btn-start-cam" onclick="startCamera()" disabled>
+          Start Camera
+        </button>
+        <button class="btn btn-accent" id="btn-capture" onclick="captureImage()" disabled>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="10" cy="11" r="5"/>
+            <path d="M2 8h1.5l1.5-3h10l1.5 3H18v9H2V8z"/>
+          </svg>
+          Capture (or Space)
+        </button>
+      </div>
+
+      <div id="cap-status" class="status-box hidden"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Student Table -->
+<div class="card animate-in" style="--delay:0.15s; margin-top:2rem">
+  <div class="card-header">
+    <h2>Registered Students</h2>
+    <button class="btn btn-ghost btn-sm" onclick="loadStudentTable()">Refresh</button>
+  </div>
+  <div class="card-body p-0">
+    <div class="table-wrap">
+      <table class="data-table" id="student-table">
+        <thead>
+          <tr><th>Student ID</th><th>Name</th><th>Images</th><th>Registered</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="student-tbody">
+          <tr><td colspan="5" class="empty-row">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// ── State ─────────────────────────────────────────────────────────────────
+let videoStream   = null;
+let captureInterval = null;
+let currentStudentId = null;
+let imageCount    = 0;
+const MAX_IMAGES  = 30;
+
+// ── Register student ───────────────────────────────────────────────────────
+async function registerStudent() {
+  const sid  = document.getElementById('student-id').value.trim();
+  const name = document.getElementById('student-name').value.trim();
+  if (!sid || !name) { showStatus('reg-status', 'Please fill in both fields.', 'error'); return; }
+
+  const btn = document.getElementById('btn-register');
+  btn.disabled = true; btn.textContent = 'Registering…';
+
+  const res  = await fetch('/api/register-student/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+    body: JSON.stringify({ student_id: sid, name }),
+  });
+  const data = await res.json();
+
+  btn.disabled = false; btn.innerHTML = `
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+      <circle cx="10" cy="7" r="3"/><path d="M3 18c0-3.3 3.1-6 7-6s7 2.7 7 6"/>
+      <line x1="16" y1="3" x2="16" y2="9"/><line x1="13" y1="6" x2="19" y2="6"/>
+    </svg> Register Student`;
+
+  if (data.success) {
+    currentStudentId = sid;
+    imageCount = 0;
+    showStatus('reg-status', data.message, 'success');
+    document.getElementById('btn-start-cam').disabled = false;
+    updateProgress(0);
+    loadStudentTable();
+  } else {
+    showStatus('reg-status', data.message, 'error');
+  }
+}
+
+// ── Camera ─────────────────────────────────────────────────────────────────
+async function startCamera() {
+  if (!currentStudentId) { alert('Register a student first.'); return; }
+  try {
+    videoStream = await navigator.mediaDevices.getUserMedia({ video: { width:640, height:480 } });
+    const video = document.getElementById('webcam-video');
+    video.srcObject = videoStream;
+    document.getElementById('webcam-placeholder').classList.add('hidden');
+    video.classList.remove('hidden');
+    document.getElementById('btn-capture').disabled = false;
+    document.getElementById('btn-start-cam').textContent = 'Camera On ✓';
+    document.getElementById('btn-start-cam').disabled = true;
+
+    // Auto-capture every 500ms
+    captureInterval = setInterval(captureImage, 500);
+  } catch(e) {
+    showStatus('cap-status', 'Camera access denied: ' + e.message, 'error');
+  }
+}
+
+async function captureImage() {
+  if (!videoStream || !currentStudentId) return;
+  if (imageCount >= MAX_IMAGES) {
+    clearInterval(captureInterval);
+    stopCamera();
+    return;
+  }
+
+  const video  = document.getElementById('webcam-video');
+  const canvas = document.createElement('canvas');
+  canvas.width  = video.videoWidth  || 640;
+  canvas.height = video.videoHeight || 480;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  const imageData = canvas.toDataURL('image/jpeg', 0.85);
+
+  const res  = await fetch('/api/capture-image/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+    body: JSON.stringify({ student_id: currentStudentId, image: imageData }),
+  });
+  const data = await res.json();
+
+  if (data.success) {
+    imageCount = data.image_count;
+    updateProgress(imageCount);
+    showStatus('cap-status', data.message, 'success');
+
+    if (imageCount >= MAX_IMAGES) {
+      clearInterval(captureInterval);
+      stopCamera();
+      showStatus('cap-status', '✓ All 30 images captured! You can now train the model.', 'success');
+    }
+  } else {
+    showStatus('cap-status', data.message, 'warning');
+  }
+}
+
+function stopCamera() {
+  if (videoStream) {
+    videoStream.getTracks().forEach(t => t.stop());
+    videoStream = null;
+  }
+}
+
+function updateProgress(count) {
+  const pct = (count / MAX_IMAGES) * 100;
+  document.getElementById('progress-fill').style.width = pct + '%';
+  document.getElementById('progress-text').textContent = `${count} of ${MAX_IMAGES} images captured`;
+  document.getElementById('progress-pill').textContent = `${count} / ${MAX_IMAGES}`;
+}
+
+// ── Student table ──────────────────────────────────────────────────────────
+async function loadStudentTable() {
+  const res  = await fetch('/api/students/');
+  const data = await res.json();
+  const tbody = document.getElementById('student-tbody');
+
+  if (!data.students || data.students.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-row">No students registered yet.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = data.students.map(s => `
+    <tr>
+      <td><span class="badge-id">${s.student_id}</span></td>
+      <td>${s.name}</td>
+      <td>
+        <div class="mini-progress">
+          <div class="mini-bar" style="width:${Math.min((s.image_count/30)*100,100)}%"></div>
+        </div>
+        ${s.image_count}/30
+      </td>
+      <td class="text-muted">${new Date(s.registered_at).toLocaleDateString()}</td>
+      <td>
+        <button class="btn-icon btn-danger" onclick="deleteStudent('${s.student_id}', '${s.name}')" title="Delete">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 17 6"/>
+            <path d="M8 6V4h4v2M19 6l-1 12a2 2 0 01-2 2H6a2 2 0 01-2-2L3 6"/>
+            <line x1="10" y1="11" x2="10" y2="15"/><line x1="14" y1="11" x2="14" y2="15"/>
+          </svg>
+        </button>
+      </td>
+    </tr>`).join('');
+}
+
+async function deleteStudent(sid, name) {
+  if (!confirm(`Delete student "${name}" (${sid})? This cannot be undone.`)) return;
+  const res  = await fetch(`/api/delete-student/${sid}/`, {
+    method: 'DELETE',
+    headers: { 'X-CSRFToken': getCookie('csrftoken') },
+  });
+  const data = await res.json();
+  if (data.success) loadStudentTable();
+  else alert(data.message);
+}
+
+// Space bar shortcut
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' && videoStream) { e.preventDefault(); captureImage(); }
+});
+
+// Load table on page load
+loadStudentTable();
+</script>
+{% endblock %}

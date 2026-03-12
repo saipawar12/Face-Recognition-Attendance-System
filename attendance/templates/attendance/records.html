@@ -1,0 +1,150 @@
+{% extends "attendance/base.html" %}
+{% block title %}Attendance Records{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Attendance Records</h1>
+    <p class="page-subtitle">Browse, filter and export attendance data</p>
+  </div>
+  {% if selected_date %}
+  <a href="/api/export-csv/{{ selected_date }}/" class="btn btn-accent" download>
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+      <path d="M3 17h14M10 3v10M6 9l4 4 4-4"/>
+    </svg>
+    Export CSV
+  </a>
+  {% endif %}
+</div>
+
+<!-- Date filter -->
+<div class="card animate-in" style="--delay:0.05s">
+  <div class="card-body filter-row">
+    <label class="form-label" style="margin:0">Filter by Date:</label>
+    <form method="GET" style="display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap">
+      <select class="form-input select-input" name="date" onchange="this.form.submit()">
+        <option value="">— Select a date —</option>
+        {% for d in dates_with_records %}
+          <option value="{{ d|date:'Y-m-d' }}"
+            {% if d|date:'Y-m-d' == selected_date %}selected{% endif %}>
+            {{ d|date:"D, d M Y" }}
+          </option>
+        {% empty %}
+          <option disabled>No records yet</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm">View</button>
+    </form>
+
+    {% if selected_date %}
+    <div class="record-summary">
+      <span class="badge badge-green">{{ attendance_list|length }} present</span>
+      on {{ selected_date }}
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Records table -->
+<div class="card animate-in" style="--delay:0.1s; margin-top:1.5rem">
+  <div class="card-header">
+    <h2>
+      {% if selected_date %}Records for {{ selected_date }}{% else %}Attendance Records{% endif %}
+    </h2>
+    <input type="text" class="form-input search-input" placeholder="Search name or ID…"
+           id="table-search" oninput="filterTable(this.value)"/>
+  </div>
+  <div class="card-body p-0">
+    <div class="table-wrap">
+      <table class="data-table" id="records-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Student ID</th>
+            <th>Name</th>
+            <th>Date</th>
+            <th>Time</th>
+            <th>Confidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for record in attendance_list %}
+          <tr>
+            <td class="text-muted">{{ forloop.counter }}</td>
+            <td><span class="badge-id">{{ record.student.student_id }}</span></td>
+            <td>
+              <div class="name-cell">
+                <div class="name-avatar">{{ record.student.name|first }}</div>
+                {{ record.student.name }}
+              </div>
+            </td>
+            <td>{{ record.date|date:"d M Y" }}</td>
+            <td>{{ record.time|time:"H:i:s" }}</td>
+            <td>
+              <div class="conf-bar">
+                <div class="conf-fill" style="width:{{ record.confidence }}%"></div>
+              </div>
+              <span class="text-muted">{{ record.confidence|floatformat:1 }}%</span>
+            </td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="6" class="empty-row">
+              {% if selected_date %}
+                No attendance records for {{ selected_date }}.
+              {% else %}
+                Select a date above to view records.
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Summary cards if data exists -->
+{% if attendance_list %}
+<div class="stats-grid animate-in" style="--delay:0.15s; margin-top:1.5rem">
+  <div class="stat-card">
+    <div class="stat-icon stat-icon--today">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <polyline points="9 11 12 14 22 4"/>
+        <path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>
+      </svg>
+    </div>
+    <div class="stat-info">
+      <span class="stat-value">{{ attendance_list|length }}</span>
+      <span class="stat-label">Students Present</span>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div class="stat-icon stat-icon--records">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>
+      </svg>
+    </div>
+    <div class="stat-info">
+      <span class="stat-value">
+        {% if attendance_list %}{{ attendance_list.0.time|time:"H:i" }}{% else %}—{% endif %}
+      </span>
+      <span class="stat-label">First Entry</span>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function filterTable(query) {
+  const q    = query.toLowerCase();
+  const rows = document.querySelectorAll('#records-table tbody tr');
+  rows.forEach(row => {
+    row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+</script>
+{% endblock %}
